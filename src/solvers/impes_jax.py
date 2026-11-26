@@ -68,25 +68,41 @@ def dt_calculation(parameters):
     print(f'concentration dt = {dt_2}')
     return dt
 
+
+def dt_global_calculation(thetas_np, parameters):
+    dts = []
+    for krw0, kro0, nw, no, phi in thetas_np:
+        p_temp = parameters._replace(
+            krw0=float(krw0), kro0=float(kro0),
+            nw=float(nw), no=float(no), phi=float(phi)
+        )
+        dts.append(dt_calculation(p_temp))
+    dt_min = float(np.min(dts))
+    n_steps = int(round(parameters.tf / dt_min))
+    return dt_min, n_steps
+
 # -----------------------------------------------------------------------------
 
-@jax.jit(static_argnames=['parameters', 'is_optimizing'])
-def jax_simulator(t_inj, parameters, is_optimizing = False):
+@jax.jit(static_argnames=['parameters','n_steps', 'is_optimizing'])
+def jax_simulator(t_inj, theta, parameters, dt, n_steps, is_optimizing=False):
+
+    krw0, kro0, nw, no, phi = theta[0], theta[1], theta[2], theta[3], theta[4]
+    
 
     Swc = parameters.Swc 
     Sor = parameters.Sor 
 
-    krw0 = parameters.krw0 
-    kro0 = parameters.kro0 
+    # krw0 = parameters.krw0 
+    # kro0 = parameters.kro0 
     k = parameters.k
 
-    nw = parameters.nw  
-    no = parameters.no 
+    # nw = parameters.nw  
+    # no = parameters.no 
 
     mu_w = parameters.mu_w 
     mu_o = parameters.mu_o 
 
-    phi = parameters.phi 
+    # phi = parameters.phi 
     a = parameters.a 
     q = parameters.q 
 
@@ -122,6 +138,16 @@ def jax_simulator(t_inj, parameters, is_optimizing = False):
         return jnp.where(dentro_do_slug, 500.0, 0.0)
 
 
+    # t = jnp.linspace(ti, tf, N-1)
+    t = ti + dt * jnp.arange(n_steps)   # N passos, espaçamento exatamente dt
+    
+    x = jnp.linspace(Li, Lf, M_0)
+
+    Sw = jnp.zeros(M_0).at[:].set(Swc+0.001)
+    C = jnp.zeros(M_0)
+    p = jnp.zeros(M_0)
+    T = jnp.zeros(M_0)
+
     dx = (Lf-Li)/(M_0-1)
     print("dx: ", dx)
     v = q/a 
@@ -133,7 +159,7 @@ def jax_simulator(t_inj, parameters, is_optimizing = False):
     N = int(round(tf / dt))
 
     # t = jnp.linspace(ti, tf, N-1)
-    t = ti + dt * jnp.arange(N)   # N passos, espaçamento exatamente dt
+    t = ti + dt * jnp.arange(n_steps)   # N passos, espaçamento exatamente dt
     
     x = jnp.linspace(Li, Lf, M_0)
 
@@ -338,8 +364,8 @@ def jax_solver(parameters, dt_save=1.0, file_prefix="sim_output"):
 
 # -----------------------------------------------------------------------------
 
-def calc_prod_jax(t_inj, parameters):
-    prod_o_hist, dt = jax_simulator(t_inj, parameters, is_optimizing = True)
+def calc_prod_jax(t_inj, theta, parameters, dt, n_steps):
+    prod_o_hist, dt = jax_simulator(t_inj, theta, parameters, dt, n_steps, is_optimizing=True)
     prod_total = jnp.sum(prod_o_hist) * dt
     return prod_total
 

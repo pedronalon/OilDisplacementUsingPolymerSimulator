@@ -1,13 +1,13 @@
-import numpy as np 
+import numpy as np
 import jax.numpy as jnp
-import jax 
+import jax
 import json
 import time
 from scipy.optimize import minimize
-from src.solvers.impes_jax import calc_prod_jax
+from scipy.stats import qmc, truncnorm
+from src.solvers.impes_jax import calc_prod_jax, dt_global_calculation
 import matplotlib.pyplot as plt
 from collections import namedtuple
-import os
 import logging
 
 jax.config.update('jax_platform_name', 'cpu')
@@ -21,67 +21,99 @@ with open(path, 'r') as p:
 params_immutable = namedtuple('params_immutable', parameters_dict.keys())
 parameters = params_immutable(**parameters_dict)
 
-def profit(t_inj):
-    
-    # t_inj = t_inj_arr[0] 
+def generate_theta_samples(N=50, seed=42):
+    # [krw0, kro0, nw, no, phi]
+    means  = np.array([
+        parameters.krw0, parameters.kro0,
+        parameters.nw, parameters.no,
+        parameters.phi
+    ])
+    stds   = 0.05 * means   # desvio de 5% da media
+    lowers = 0.90 * means   # -10%
+    uppers = 1.10 * means   # +10%
+
+    # stds   = 1e-8 * means
+    # lowers = (1.0 - 1e-8) * means
+    # uppers = (1.0 + 1e-8) * means
+
+
+
+    # gera 50 amostras para cada um dos 5 parametros em termos de probabilidade [0,1]
+    sampler = qmc.LatinHypercube(d=5, seed=seed)
+    u = sampler.random(n=N) 
+
+    thetas = np.zeros_like(u)
+    for j in range(5):
+        a = (lowers[j] - means[j]) / stds[j]
+        b = (uppers[j] - means[j]) / stds[j]
+        # "transforma" as amostras geradas pelo lhs em 5 (nº de parametros amostrados) "distribuições normais discretas truncadas" de 50 pontos
+        thetas[:, j] = truncnorm.ppf(u[:, j], a, b, loc=means[j], scale=stds[j])
+
+    return jnp.array(thetas)  # shape (N, 5)
+
+N_samples = 50
+thetas = generate_theta_samples(N=N_samples, seed=27)
+dt_global, n_steps = dt_global_calculation(np.array(thetas), parameters)
+print("\n")
+print("dt_global = " , dt_global)
+
+#nova função que vai receber os 50 cenarios gerados dos parametros amotrados de uma unica vez
+calc_prod_batch = jax.jit(
+jax.vmap(calc_prod_jax, in_axes=(None, 0, None, None, None)),
+    static_argnames=['parameters', 'n_steps']
+)
+
+W_1 = 1.0
+W_2 = 55.0
+
+def expected_profit(t_inj):
     t_inj = jnp.squeeze(t_inj)
+    prods = calc_prod_batch(t_inj, thetas, parameters, dt_global, n_steps)
+    profits = W_1 * prods - W_2 * t_inj
+    return -jnp.mean(profits)
 
-    prod = calc_prod_jax(t_inj,parameters)
+@jax.jit
+def value_and_grad_fwd(t_inj):
+    return jax.jvp(expected_profit, (t_inj,), (1.0,))
 
-    # custo goma xantana 48,90R$/kg , considerando 500ppm de polimero (0.0005kg), 
-    # com uma vazao de entrada de 685ft³/dia, 685ft³ é aproximadamente 19000kg, então 
-    # usamos 9,5kg de polimero por dia, totalizando 464,55R$/dia 
-    # barril petroleo 5,6146ft³, valendo aproximadamente 388,29 R$
-
-    # f = (prod/volume)*price - (lmbd*t_inj)
-    # f  = prod - 2*t_inj
-
-    price, volume, lmbd = 388.29, 5.6146, 464.55
-    f = (prod / volume) * price - lmbd * t_inj     # R$
-    return -f / 1e6                                 # milhões de R$
-    
-    # return -f
-
-jacobian_rev = jax.jit(jax.jacfwd(profit))
-profit_jit = jax.jit(profit)
-
-# @jax.jit
-# def fwd(t_inj):
-#     value, grad = jax.jvp(profit,(t_inj,),(1.0,))
-#     return value, grad
-
-# f_jax_jit = jax.jit(jax.value_and_grad(profit,argnums=0))
-# fun = jax.value_and_grad(profit,argnums=0)
+# callback
+last_eval = {"val": 0.0, "grad": 0.0}
 
 def F(t_inj_arr):
     t_inj = t_inj_arr[0]
-    # value, grad = f_jax_jit(t_inj)
-    # value, grad = fwd(t_inj)
-    value = profit_jit(t_inj)
-    grad = jacobian_rev(t_inj)
-    return float(value), np.array([float (grad)])
+    value, grad = value_and_grad_fwd(t_inj)
+    v, g = float(value), float(grad)
+    last_eval["val"], last_eval["grad"] = v, g
+    return v, np.array([g])
 
-cont = 0 
+cont = 0
 
-def optmz_jax(): 
-
+def optmz_jax():
     def callback(xk):
         global cont
-        val , grad= F(xk)
-        print(" It : {} , t_inj = {} , F = {} , G = {} ".format(cont,xk[0],-val,grad[0]))
-        cont+=1
+        print(
+            f" It : {cont:02d} | t_inj = {xk[0]:.4f} | "
+            f"E[F] = {-last_eval['val']:.2f} | G = {last_eval['grad']:.4f}"
+        )
+        cont += 1
 
-    sol = minimize(F,x0 = 10.00,  
-                   method='L-BFGS-B', 
-                   bounds=[(0.0,parameters.tf)], 
-                   jac=True,
-                   options={'ftol':1e-9,'gtol':1e-9}, 
-                   callback = callback)
+    sol = minimize(
+        F,
+        x0=np.array([186.3]),
+        method='L-BFGS-B',
+        bounds=[(0.0, parameters.tf)],
+        jac=True,
+        options={'ftol': 1e-6, 'gtol': 1e-4},
+        callback=callback
+    )
     print(sol)
     return sol
 
+
 # run optimization
 start = time.perf_counter()
+print(expected_profit(186.3))
+print('\n')
 sol = optmz_jax()
 end = time.perf_counter()
 print(" elapsed time:", end - start)
@@ -90,16 +122,105 @@ print(jax.devices())
 #
 # brute-force landscape x optimized solution
 #
-t_inj = jnp.linspace(0.0, parameters.tf,100)
-varredura = jnp.zeros_like(t_inj)
-for i in range(len(t_inj)):
-    varredura = varredura.at[i].set(profit(t_inj[i]))
 
-plt.figure(figsize=(12,8))
-plt.scatter(sol.x[0],-sol.fun,label ='Minimize',marker = '^', color= 'red')
-plt.plot(t_inj,-varredura,'--o', label = 'Varredura')
-plt.xlabel("Tempo de injeção")
+
+t_grid = jnp.linspace(0.0, parameters.tf, 20)
+curvas_individuais = np.zeros((len(t_grid), N_samples))
+
+for i, t_val in enumerate(t_grid):
+    prods = calc_prod_batch(t_val, thetas, parameters, dt_global, n_steps)
+    curvas_individuais[i, :] = W_1 * np.array(prods) - W_2 * float(t_val)
+
+lucro_medio = np.mean(curvas_individuais, axis=1)
+
+plt.figure(figsize=(12, 8))
+plt.plot(t_grid, curvas_individuais, color='gray', alpha=0.2)
+plt.plot(t_grid, lucro_medio, color='blue', linewidth=2.5, label='Lucro Esperado E[F]')
+plt.scatter(sol.x[0], -sol.fun, label=f'Ótimo SAA (t* = {sol.x[0]:.1f})', marker='^', color='red', s=120, zorder=5)
+
+plt.xlabel("Tempo de injeção (t_inj)")
 plt.ylabel("Lucro")
+plt.title(f"Otimização Sob Incerteza (SAA com {N_samples} amostras LHS - 5 parâmetros)")
 plt.grid(True)
 plt.legend()
+plt.savefig("outputs/curvas_1.png", dpi=300)
 plt.show()
+
+
+
+
+
+
+
+
+# def profit(t_inj):
+    
+#     # t_inj = t_inj_arr[0] 
+#     t_inj = jnp.squeeze(t_inj)
+
+#     prod = calc_prod_jax(t_inj,parameters)
+
+#     # custo goma xantana 48,90R$/kg , considerando 500ppm de polimero (0.0005kg), 
+#     # com uma vazao de entrada de 685ft³/dia, 685ft³ é aproximadamente 19000kg, então 
+#     # usamos 9,5kg de polimero por dia, totalizando 464,55R$/dia 
+#     # barril petroleo 5,6146ft³, valendo aproximadamente 388,29 R$
+
+#     # f = (prod/volume)*price - (lmbd*t_inj)
+#     # f  = prod - 2*t_inj
+
+#     # price, volume, lmbd = 388.29, 5.6146, 464.55
+#     # f = (prod / volume) * price - lmbd * t_inj     # R$
+#     # return -f / 1e6                                 # milhões de R$
+    
+#     # return -f
+
+#     #nova função peso
+
+#     w_1 = 1.0
+#     w_2 = 55.0
+
+#     f = w_1*prod - w_2*t_inj
+
+#     return -f
+
+# jacobian_rev = jax.jit(jax.jacfwd(profit))
+# profit_jit = jax.jit(profit)
+
+# # @jax.jit
+# # def fwd(t_inj):
+# #     value, grad = jax.jvp(profit,(t_inj,),(1.0,))
+# #     return value, grad
+
+# # f_jax_jit = jax.jit(jax.value_and_grad(profit,argnums=0))
+# # fun = jax.value_and_grad(profit,argnums=0)
+
+# def F(t_inj_arr):
+#     t_inj = t_inj_arr[0]
+#     # value, grad = f_jax_jit(t_inj)
+#     # value, grad = fwd(t_inj)
+#     value = profit_jit(t_inj)
+#     grad = jacobian_rev(t_inj)
+#     return float(value), np.array([float (grad)])
+
+# cont = 0 
+
+
+
+
+
+# def optmz_jax(): 
+
+#     def callback(xk):
+#         global cont
+#         val , grad= F(xk)
+#         print(" It : {} , t_inj = {} , F = {} , G = {} ".format(cont,xk[0],-val,grad[0]))
+#         cont+=1
+
+#     sol = minimize(F,x0 = 10.00,  
+#                    method='L-BFGS-B', 
+#                    bounds=[(0.0,parameters.tf)], 
+#                    jac=True,
+#                    options={'ftol':1e-9,'gtol':1e-9}, 
+#                    callback = callback)
+#     print(sol)
+#     return sol
