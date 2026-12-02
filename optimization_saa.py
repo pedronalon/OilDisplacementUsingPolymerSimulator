@@ -171,6 +171,48 @@ plt.close()
 
 
 
+#
+# Gráfico de incerteza da permeabilidade relativa (K_rel x Sw)
+#
+thetas_np = np.array(thetas)  # shape (N, 4): [krw0, kro0, nw, no]
+Swc = parameters.Swc
+Sor = parameters.Sor
+
+Sw = np.linspace(Swc, 1.0 - Sor, 300)
+sn = np.clip((Sw - Swc) / (1.0 - Swc - Sor), 0.0, 1.0)
+
+krw_samples = thetas_np[:, 0:1] * (sn[None, :] ** thetas_np[:, 2:3])
+kro_samples = thetas_np[:, 1:2] * ((1.0 - sn[None, :]) ** thetas_np[:, 3:4])
+
+krw_nom = parameters.krw0 * (sn ** parameters.nw)
+kro_nom = parameters.kro0 * ((1.0 - sn) ** parameters.no)
+
+krw_min, krw_max = krw_samples.min(axis=0), krw_samples.max(axis=0)
+kro_min, kro_max = kro_samples.min(axis=0), kro_samples.max(axis=0)
+
+plt.figure(figsize=(10, 6))
+plt.fill_between(Sw, krw_min, krw_max, color='tab:blue', alpha=0.25, label=r'Incerteza $k_{rw}$ (min–max)')
+plt.plot(Sw, krw_nom, color='tab:blue', linewidth=2.2, label=r'$k_{rw}$ nominal')
+
+plt.fill_between(Sw, kro_min, kro_max, color='tab:red', alpha=0.25, label=r'Incerteza $k_{ro}$ (min–max)')
+plt.plot(Sw, kro_nom, color='tab:red', linewidth=2.2, label=r'$k_{ro}$ nominal')
+
+plt.axvline(Swc, color='gray', linestyle='--', linewidth=1.0, alpha=0.7)
+plt.axvline(1.0 - Sor, color='gray', linestyle='--', linewidth=1.0, alpha=0.7)
+
+plt.xlim(0.0, 1.0)
+plt.ylim(0.0, 1.05)
+plt.xlabel(r"Saturação de água ($S_w$)")
+plt.ylabel(r"Permeabilidade relativa ($k_{rel}$)")
+plt.title(f"Envelope de Incerteza das Curvas de Permeabilidade Relativa (N={N_samples}, seed={seed})")
+plt.grid(True, alpha=0.4)
+plt.legend(loc='upper right')
+
+os.makedirs("outputs/plots", exist_ok=True)
+plt.savefig(f"outputs/plots/krel_N{N_samples}_seed{seed}.png", dpi=300, bbox_inches='tight')
+plt.close()
+
+
 
 
 
