@@ -71,10 +71,10 @@ def dt_calculation(parameters):
 
 def dt_global_calculation(thetas_np, parameters):
     dts = []
-    for krw0, kro0, nw, no, phi in thetas_np:
+    for krw0, kro0, nw, no in thetas_np:
         p_temp = parameters._replace(
             krw0=float(krw0), kro0=float(kro0),
-            nw=float(nw), no=float(no), phi=float(phi)
+            nw=float(nw), no=float(no)
         )
         dts.append(dt_calculation(p_temp))
     dt_min = float(np.min(dts))
@@ -86,7 +86,7 @@ def dt_global_calculation(thetas_np, parameters):
 @jax.jit(static_argnames=['parameters','n_steps', 'is_optimizing'])
 def jax_simulator(t_inj, theta, parameters, dt, n_steps, is_optimizing=False):
 
-    krw0, kro0, nw, no, phi = theta[0], theta[1], theta[2], theta[3], theta[4]
+    krw0, kro0, nw, no = theta[0], theta[1], theta[2], theta[3]
     
 
     Swc = parameters.Swc 
@@ -102,7 +102,7 @@ def jax_simulator(t_inj, theta, parameters, dt, n_steps, is_optimizing=False):
     mu_w = parameters.mu_w 
     mu_o = parameters.mu_o 
 
-    # phi = parameters.phi 
+    phi = parameters.phi 
     a = parameters.a 
     q = parameters.q 
 
@@ -153,15 +153,17 @@ def jax_simulator(t_inj, theta, parameters, dt, n_steps, is_optimizing=False):
     v = q/a 
     vp = phi*a*dx
     
-    dt = dt_calculation(parameters)
-    print("dt = ",dt)
-    # N = int(tf/dt)
-    N = int(round(tf / dt))
+    # dt = dt_calculation(parameters)
+    # print("dt = ",dt)
+    # # N = int(tf/dt)
+    # N = int(round(tf / dt))
 
-    # t = jnp.linspace(ti, tf, N-1)
-    t = ti + dt * jnp.arange(n_steps)   # N passos, espaçamento exatamente dt
+    N = n_steps
+
+    # # t = jnp.linspace(ti, tf, N-1)
+    # t = ti + dt * jnp.arange(n_steps)   # N passos, espaçamento exatamente dt
     
-    x = jnp.linspace(Li, Lf, M_0)
+    # x = jnp.linspace(Li, Lf, M_0)
 
     Sw = jnp.zeros(M_0).at[:].set(Swc+0.001)
     C = jnp.zeros(M_0)

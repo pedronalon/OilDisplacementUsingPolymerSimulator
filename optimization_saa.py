@@ -4,11 +4,15 @@ import jax
 import json
 import time
 from scipy.optimize import minimize
-from scipy.stats import qmc, truncnorm
+from scipy.stats import qmc, norm
 from src.solvers.impes_jax import calc_prod_jax, dt_global_calculation
 import matplotlib.pyplot as plt
+import matplotlib
+matplotlib.use("Agg")
 from collections import namedtuple
 import logging
+import sys
+import os
 
 jax.config.update('jax_platform_name', 'cpu')
 jax.config.update("jax_enable_x64", True)
@@ -22,15 +26,17 @@ params_immutable = namedtuple('params_immutable', parameters_dict.keys())
 parameters = params_immutable(**parameters_dict)
 
 def generate_theta_samples(N=50, seed=42):
-    # [krw0, kro0, nw, no, phi]
+    # [krw0, kro0, nw, no]
     means  = np.array([
         parameters.krw0, parameters.kro0,
         parameters.nw, parameters.no,
-        parameters.phi
     ])
-    stds   = 0.05 * means   # desvio de 5% da media
-    lowers = 0.90 * means   # -10%
-    uppers = 1.10 * means   # +10%
+    
+    stds  = np.array([0.015, 0.030, 0.100, 0.150])  # 5% em krw0/nw/no e ~3.3% em kro0
+    
+    
+    # lowers = 0.90 * means   # -10%
+    # uppers = 1.10 * means   # +10%
 
     # stds   = 1e-8 * means
     # lowers = (1.0 - 1e-8) * means
@@ -39,20 +45,21 @@ def generate_theta_samples(N=50, seed=42):
 
 
     # gera 50 amostras para cada um dos 5 parametros em termos de probabilidade [0,1]
-    sampler = qmc.LatinHypercube(d=5, seed=seed)
+    sampler = qmc.LatinHypercube(d=4, seed=seed)
     u = sampler.random(n=N) 
 
-    thetas = np.zeros_like(u)
-    for j in range(5):
-        a = (lowers[j] - means[j]) / stds[j]
-        b = (uppers[j] - means[j]) / stds[j]
-        # "transforma" as amostras geradas pelo lhs em 5 (nº de parametros amostrados) "distribuições normais discretas truncadas" de 50 pontos
-        thetas[:, j] = truncnorm.ppf(u[:, j], a, b, loc=means[j], scale=stds[j])
+    # projeta as probabilidades diretamente na distribuição normal inteira N(mu, sigma^2)
+    thetas = norm.ppf(u, loc=means, scale=stds)
 
-    return jnp.array(thetas)  # shape (N, 5)
+    return jnp.array(thetas)  # shape (N, 4)
 
-N_samples = 50
-thetas = generate_theta_samples(N=N_samples, seed=27)
+# N_samples = 50
+
+seed = int(sys.argv[1]) if len(sys.argv) > 1 else 27
+N_samples = int(sys.argv[2]) if len(sys.argv) > 2 else 50
+
+
+thetas = generate_theta_samples(N=N_samples, seed=seed)
 dt_global, n_steps = dt_global_calculation(np.array(thetas), parameters)
 print("\n")
 print("dt_global = " , dt_global)
@@ -99,7 +106,7 @@ def optmz_jax():
 
     sol = minimize(
         F,
-        x0=np.array([186.3]),
+        x0=np.array([10.0]),
         method='L-BFGS-B',
         bounds=[(0.0, parameters.tf)],
         jac=True,
@@ -116,6 +123,22 @@ print(expected_profit(186.3))
 print('\n')
 sol = optmz_jax()
 end = time.perf_counter()
+
+print("\n" + "=" * 60)
+print("SUMMARY - OTIMIZAÇÃO SAA")
+print("=" * 60)
+print(f"Seed              : {seed}")
+print(f"Amostras (N)      : {N_samples}")
+print(f"dt_global         : {dt_global:.6f} | n_steps: {n_steps}")
+print(f"t_inj ótimo (SAA) : {sol.x[0]:.4f}")
+print(f"E[F] ótimo (RP)   : {-sol.fun:.2f}")
+print(f"Tempo de execução : {end - start:.2f} s")
+print(f"Device            : {jax.devices()}")
+print("-" * 60)
+print("SAÍDA SCIPY (minimize):")
+print(sol)
+print("=" * 60 + "\n")
+
 print(" elapsed time:", end - start)
 print(jax.devices())
 
@@ -140,11 +163,11 @@ plt.scatter(sol.x[0], -sol.fun, label=f'Ótimo SAA (t* = {sol.x[0]:.1f})', marke
 
 plt.xlabel("Tempo de injeção (t_inj)")
 plt.ylabel("Lucro")
-plt.title(f"Otimização Sob Incerteza (SAA com {N_samples} amostras LHS - 5 parâmetros)")
+plt.title(f"Otimização Sob Incerteza (SAA com {N_samples} amostras LHS - 4 parâmetros)")
 plt.grid(True)
-plt.legend()
-plt.savefig("outputs/curvas_1.png", dpi=300)
-plt.show()
+os.makedirs("outputs/plots", exist_ok=True)
+plt.savefig(f"outputs/plots/curvas_saa_N{N_samples}_seed{seed}.png", dpi=300)
+plt.close()
 
 
 
