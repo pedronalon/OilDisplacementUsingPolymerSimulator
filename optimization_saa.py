@@ -44,7 +44,7 @@ def generate_theta_samples(N=50, seed=42):
 
 
 
-    # gera 50 amostras para cada um dos 5 parametros em termos de probabilidade [0,1]
+    # gera 50 amostras para cada um dos 4 parametros em termos de probabilidade [0,1]
     sampler = qmc.LatinHypercube(d=4, seed=seed)
     u = sampler.random(n=N) 
 

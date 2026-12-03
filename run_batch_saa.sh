@@ -2,9 +2,11 @@
 set -uo pipefail
 
 # Defina aqui os valores de N e as seeds que deseja testar
-N_LIST=(10 20 30 50 100 200 300 500)
-SEED_LIST=(123 27 42 456)
+# N_LIST=(10 20 30 50 100 200 300 500)
+# SEED_LIST=(123 27 42 456)
 
+N_LIST=(20)
+SEED_LIST=(27)
 
 LOG_DIR="outputs/logs"
 mkdir -p "$LOG_DIR"
